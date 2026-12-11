@@ -1,6 +1,6 @@
-# MathZippy: inline calculator bot for Telegram
+# MATHxxxxxBOT: inline calculator bot for Telegram
 
-[@MATHzippyBOT](https://t.me/MATHzippyBOT) calculates math inside any chat: type `@MATHzippyBOT 2*(3+4)` and tap a result.
+[@MATHxxxxxBOT](https://t.me/MATHxxxxxBOT) calculates math inside any chat: type `@MATHxxxxxBOT 2*(3+4)` and tap a result.
 
 ## What it does
 
@@ -10,6 +10,8 @@
 - Functions `sqrt cbrt abs ln log log2 exp sin cos tan cot asin acos atan sinh cosh tanh floor ceil round min max`, constants `pi e tau`.
 - A half-typed or invalid expression shows the reason on a button, with nothing to send by accident.
 - Numbers are 64-bit floats, shown with 15 significant digits.
+
+The Worker and D1 database are both named `mathzippy-bot`, after an earlier bot username.
 
 ## Layout
 

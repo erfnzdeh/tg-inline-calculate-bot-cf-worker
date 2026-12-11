@@ -79,7 +79,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (request.method !== "POST" || url.pathname !== "/webhook") {
-      return new Response(url.pathname === "/" ? "MathZippy bot is running." : "Not found", {
+      return new Response(url.pathname === "/" ? "MATHxxxxxBOT is running." : "Not found", {
         status: url.pathname === "/" ? 200 : 404,
       });
     }
