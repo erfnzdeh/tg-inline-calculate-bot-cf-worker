@@ -1,0 +1,23 @@
+{
+  "name": "mathzippy-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Inline Telegram calculator bot on Cloudflare Workers and D1",
+  "license": "MIT",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "deploy": "npm run typecheck && npm test && cf deploy",
+    "webhook": "node scripts/set-webhook.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261209.1",
+    "@types/node": "^26.6.12",
+    "cf": "^1.1.0",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.173.1"
+  }
+}
