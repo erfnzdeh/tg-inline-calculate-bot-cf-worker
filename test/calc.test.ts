@@ -91,11 +91,12 @@ test("bare numbers are not calculations", () => {
   assert.deepEqual(calculate("42").results, []);
 });
 
-test("inline answer offers the equation and the bare answer, HTML escaped", () => {
-  const [equation, answer] = calculate("1000*1000 =").results as any[];
+test("inline answer offers only the full equation", () => {
+  const results = calculate("1000*1000 =").results as any[];
+  assert.equal(results.length, 1);
+  const [equation] = results;
   assert.equal(equation.title, "= 1,000,000");
   assert.equal(equation.input_message_content.message_text, "1000*1000 = <b>1,000,000</b>");
-  assert.equal(answer.input_message_content.message_text, "<code>1000000</code>");
 });
 
 test("errors give a help button and nothing to send", () => {

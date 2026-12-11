@@ -4,7 +4,7 @@
 
 ## What it does
 
-- Two results per query: the whole equation, or just the answer.
+- Tapping the result sends the whole equation, such as `2*(3+4) = 14`.
 - An empty query lists your last 10 sent calculations. `/clear` in the bot chat deletes them.
 - Operators `+ - * / ^ ! % mod`, brackets, implicit multiplication (`2pi`), `15% of 80`, `200 + 10%`, degrees (`sin(30°)`), Persian and Arabic digits.
 - Functions `sqrt cbrt abs ln log log2 exp sin cos tan cot asin acos atan sinh cosh tanh floor ceil round min max`, constants `pi e tau`.

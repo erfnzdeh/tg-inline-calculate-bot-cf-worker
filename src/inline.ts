@@ -32,10 +32,7 @@ export function calculate(query: string): InlineAnswer {
     const pretty = formatNumber(value);
     return {
       cache_time,
-      results: [
-        article("equation", `= ${pretty}`, `Send "${expr} = ${pretty}"`, equation(expr, pretty)),
-        article("answer", pretty, "Send only the answer", `<code>${formatNumber(value, false)}</code>`),
-      ],
+      results: [article("equation", `= ${pretty}`, `Send "${expr} = ${pretty}"`, equation(expr, pretty))],
     };
   } catch (error) {
     if (!(error instanceof CalcError)) throw error;

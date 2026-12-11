@@ -336,7 +336,7 @@ function group(digits: string): string {
 }
 
 /** Human readable form: thousands separators, no float noise, ×10^n when huge or tiny. */
-export function formatNumber(n: number, separators = true): string {
+export function formatNumber(n: number): string {
   if (n === Infinity) return "∞";
   if (n === -Infinity) return "-∞";
   if (Object.is(n, -0) || n === 0) return "0";
@@ -348,13 +348,12 @@ export function formatNumber(n: number, separators = true): string {
   if (abs >= 1e21 || abs < 1e-9) {
     const [mantissa, exponent] = rounded.toExponential().split("e") as [string, string];
     const power = exponent.replace("+", "");
-    return separators ? `${mantissa} × 10^${power}` : `${mantissa}e${power}`;
+    return `${mantissa} × 10^${power}`;
   }
 
   let text = String(rounded);
   // String() switches to exponent form below 1e-6.
   if (text.includes("e")) text = rounded.toFixed(20).replace(/\.?0+$/, "");
-  if (!separators) return text;
 
   const [whole, fraction] = text.replace("-", "").split(".") as [string, string?];
   return `${rounded < 0 ? "-" : ""}${group(whole)}${fraction ? `.${fraction}` : ""}`;
