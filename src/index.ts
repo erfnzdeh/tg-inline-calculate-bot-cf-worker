@@ -1,20 +1,22 @@
 import { evaluate, formatNumber } from "./calc.ts";
 import { forget, recent, remember } from "./history.ts";
 import { calculate, escapeHtml, showHistory } from "./inline.ts";
+import { daysOf, messageKind, type Person, queryKind, report, type Track, tracker } from "./stats.ts";
 
 export interface Env {
   DB: D1Database;
+  ANALYTICS?: AnalyticsEngineDataset;
+  ANALYTICS_SQL?: AnalyticsSQLBinding;
   WEBHOOK_SECRET: string;
   BOT_USERNAME: string;
 }
 
-type User = { id: number };
 type Update = {
-  inline_query?: { id: string; from: User; query: string };
-  chosen_inline_result?: { from: User; query: string; result_id: string };
+  inline_query?: { id: string; from: Person; query: string; chat_type?: string };
+  chosen_inline_result?: { from: Person; query: string; result_id: string };
   message?: {
     chat: { id: number; type: string };
-    from?: User;
+    from?: Person;
     text?: string;
     via_bot?: { id: number };
   };
@@ -36,20 +38,24 @@ Your last 10 sent calculations are stored for the history list. /clear deletes t
 const reply = (method: string, params: object) => Response.json({ method, ...params });
 const ok = () => new Response("ok");
 
-async function handle(update: Update, env: Env, username: string): Promise<Response> {
+async function handle(update: Update, env: Env, username: string, track: Track): Promise<Response> {
   const { inline_query, chosen_inline_result: chosen, message } = update;
 
   if (inline_query) {
-    const answer = inline_query.query.trim()
+    const typed = inline_query.query.trim() !== "";
+    const answer = typed
       ? calculate(inline_query.query)
       : showHistory(await recent(env.DB, inline_query.from.id));
+    track(inline_query.from, "query", typed ? queryKind(answer) : "history", inline_query.chat_type);
     return reply("answerInlineQuery", { inline_query_id: inline_query.id, ...answer });
   }
 
   if (chosen) {
     // Only what the user actually sent is stored, never what they merely typed.
+    const fromHistory = chosen.result_id.startsWith("history:");
+    track(chosen.from, "sent", fromHistory ? "history" : "new");
     const expr = chosen.query.trim().replace(/\s*=+$/, "");
-    if (expr && !chosen.result_id.startsWith("history:")) {
+    if (expr && !fromHistory) {
       await remember(env.DB, chosen.from.id, expr, formatNumber(evaluate(expr)));
     }
     return ok();
@@ -65,7 +71,9 @@ async function handle(update: Update, env: Env, username: string): Promise<Respo
           inline_keyboard: [[{ text: "Try it here", switch_inline_query_current_chat: "2*(3+4)" }]],
         },
       });
-    if (message.text?.split(/[\s@]/)[0] === "/clear") {
+    const command = message.text?.split(/[\s@]/)[0];
+    track(message.from, "message", messageKind(command), "private");
+    if (command === "/clear") {
       await forget(env.DB, message.from.id);
       return send("Your history is deleted.");
     }
@@ -78,6 +86,19 @@ async function handle(update: Update, env: Env, username: string): Promise<Respo
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    // Usage numbers for the last ?days=7, as plain text. Same secret as the webhook.
+    if (request.method === "GET" && url.pathname === "/stats") {
+      if (!env.WEBHOOK_SECRET || request.headers.get("x-setup-key") !== env.WEBHOOK_SECRET) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      if (!env.ANALYTICS_SQL) return new Response("No ANALYTICS_SQL binding in cloudflare.config.ts\n", { status: 501 });
+      try {
+        return new Response(await report(env.DB, env.ANALYTICS_SQL, daysOf(url.searchParams.get("days"))));
+      } catch (error) {
+        console.error("stats failed", error);
+        return new Response("The report failed, see the Worker's logs\n", { status: 502 });
+      }
+    }
     if (request.method !== "POST" || url.pathname !== "/webhook") {
       return new Response(url.pathname === "/" ? "MATHxxxxxBOT is running." : "Not found", {
         status: url.pathname === "/" ? 200 : 404,
@@ -86,11 +107,17 @@ export default {
     if (!env.WEBHOOK_SECRET || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
       return new Response("Forbidden", { status: 403 });
     }
+    const track = tracker(env.ANALYTICS);
+    let update: Update = {};
     try {
-      return await handle(await request.json<Update>(), env, env.BOT_USERNAME);
+      update = await request.json<Update>();
+      return await handle(update, env, env.BOT_USERNAME, track);
     } catch (error) {
       // Answer 200 anyway: a non-2xx makes Telegram redeliver the same update forever.
       console.error(error);
+      const { inline_query, chosen_inline_result: chosen, message } = update;
+      const from = (inline_query ?? chosen ?? message)?.from;
+      track(from, "error", inline_query ? "query" : chosen ? "sent" : message ? "message" : "update");
       return ok();
     }
   },

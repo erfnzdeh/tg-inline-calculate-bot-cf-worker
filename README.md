@@ -11,8 +11,6 @@
 - A half-typed or invalid expression shows the reason on a button, with nothing to send by accident.
 - Numbers are 64-bit floats, shown with 15 significant digits.
 
-The Worker and D1 database are both named `mathzippy-bot`, after an earlier bot username.
-
 ## Layout
 
 | Path | Contents |
@@ -20,7 +18,8 @@ The Worker and D1 database are both named `mathzippy-bot`, after an earlier bot 
 | `src/calc.ts` | Parser, evaluator and number formatting (no `eval`) |
 | `src/inline.ts` | Builds inline query answers |
 | `src/history.ts` | D1 queries |
-| `src/index.ts` | Webhook handler |
+| `src/stats.ts` | Usage events and the `/stats` report |
+| `src/index.ts` | Webhook handler and `/stats` |
 | `cloudflare.config.ts` | Worker name, D1 binding, variables and secrets |
 
 ## Develop and deploy
@@ -32,6 +31,18 @@ npm run deploy
 ```
 
 Deploying needs `cf auth login`.
+
+## Usage numbers
+
+The bot counts what happens in Cloudflare's [Analytics Engine](https://developers.cloudflare.com/analytics/analytics-engine/). To read the last 7 days (or up to 90, with `?days=90`), run this in the project folder:
+
+```bash
+curl -H "x-setup-key: $(sed -n 's/^WEBHOOK_SECRET=//p' .dev.vars)" "https://mathzippy-bot.erfnzdeh.workers.dev/stats?days=7"
+```
+
+It shows active people, inline queries and why some had no result, calculations sent, private messages and errors, with a line for each day. New events can take a minute or more to show up, and Cloudflare keeps them for three months.
+
+Each event holds its kind, the user's id and app language, and the type of chat. Expressions and results are never included. Telegram sends a query for most pauses in typing, and answers repeated expressions from its own cache for a day, so "calculations sent" says more about real use than "inline queries".
 
 ## Set up from scratch
 
