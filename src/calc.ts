@@ -50,6 +50,19 @@ function factorial(n: number): number {
   return out;
 }
 
+/** Rounds halves away from zero, on the decimal digits: round(1.005, 2) is 1.01. */
+function round(x: number, digits: number): number {
+  if (!Number.isInteger(digits)) throw new CalcError("round needs a whole number of digits");
+  const shift = (n: number, by: number) => {
+    const [mantissa, exponent = "0"] = String(n).split("e");
+    return Number(`${mantissa}e${Number(exponent) + by}`);
+  };
+  const scaled = shift(Math.abs(x), digits);
+  // From 2^52 up there are no decimals left to round (this also covers infinity).
+  if (!(scaled < 2 ** 52)) return x;
+  return Math.sign(x) * shift(Math.round(scaled), -digits);
+}
+
 const unary = (fn: (x: number) => number) => ({ min: 1, max: 1, fn: (a: number[]) => fn(a[0]!) });
 
 const FUNCTIONS: Record<string, { min: number; max: number; fn: (args: number[]) => number }> = {
@@ -82,10 +95,7 @@ const FUNCTIONS: Record<string, { min: number; max: number; fn: (args: number[])
   round: {
     min: 1,
     max: 2,
-    fn: ([x, digits = 0]) => {
-      const scale = 10 ** digits;
-      return Math.round(x! * scale) / scale;
-    },
+    fn: ([x, digits = 0]) => round(x!, digits),
   },
   fact: unary(factorial),
   min: { min: 1, max: Infinity, fn: (a) => Math.min(...a) },
@@ -98,9 +108,13 @@ const ALIASES: Record<string, string> = {
   "²": "^2", "³": "^3",
 };
 
-/** Maps Persian/Arabic digits and typographic operators to plain ASCII. */
+// Zero-width and text direction marks. Persian keyboards and copied text are full of them.
+const INVISIBLE = /[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+
+/** Maps Persian/Arabic digits and typographic operators to plain ASCII, and drops invisible characters. */
 export function normalize(input: string): string {
   return input
+    .replace(INVISIBLE, "")
     .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
     .replace(/[×·∙⋅÷−–—٫٬،٪²³]/g, (c) => ALIASES[c]!)
@@ -158,13 +172,16 @@ function tokenize(src: string): Token[] {
   return tokens;
 }
 
+/** Whether a "%" before this token is a remainder, as in "10 % 3". "50%" and "50% * 2" are percentages. */
+const startsModulo = (next: Token | undefined) =>
+  next?.type === "num" || next?.type === "id" || (next?.type === "op" && (next.value === "(" || next.value === "√"));
+
 /** a + (b + c) equals a + b + c; a - (b + c) does not. */
 function addShape(left: Shape, op: string, right: Shape): Shape {
-  const terms = left.terms && !left.neg ? [...left.terms] : [`+${keyOf(left)}`];
-  const rigid = (left.terms && !left.neg && left.rigid) || op.endsWith("%");
+  const terms = left.terms && !left.neg && !left.rigid ? [...left.terms] : [`+${keyOf(left)}`];
   if (op === "+" && right.terms && !right.neg && !right.rigid) terms.push(...right.terms);
   else terms.push(op + keyOf(right));
-  return { key: `[${terms.join(" ")}]`, terms, rigid };
+  return { key: `[${terms.join(" ")}]`, terms, rigid: op.endsWith("%") };
 }
 
 /** a * (b / c) equals a * b / c; a / (b * c) does not. Signs of factors are pulled out front. */
@@ -174,14 +191,13 @@ function multiplyShape(left: Shape, op: "*" | "/" | "mod", right: Shape): Shape 
     const factors = [`*${keyOf(left)}`, `mod ${keyOf(right)}`];
     return { key: `{${factors.join(" ")}}`, factors, rigid: true };
   }
-  const factors = left.factors ? [...left.factors] : [`*${left.key}`];
+  const factors = left.factors && !left.rigid ? [...left.factors] : [`*${left.key}`];
   if (op === "*" && right.factors && !right.rigid) factors.push(...right.factors);
   else factors.push(op + right.key);
   return {
     key: `{${factors.join(" ")}}`,
     neg: !!left.neg !== !!right.neg,
     factors,
-    rigid: !!left.factors && left.rigid,
   };
 }
 
@@ -226,15 +242,22 @@ class Parser {
     const first = this.term();
     let total = first.value;
     let shape = first.shape;
+    let largest = Math.abs(total);
+    let whole = Number.isInteger(total);
     for (;;) {
       const sign = this.take("+") ? 1 : this.take("-") ? -1 : 0;
       if (!sign) break;
       const next = this.term();
       // "200 + 10%" means ten percent of 200 on top, as on a pocket calculator.
-      total += sign * (next.percent ? total * next.value : next.value);
+      const change = sign * (next.percent ? total * next.value : next.value);
+      total += change;
+      largest = Math.max(largest, Math.abs(change));
+      whole &&= Number.isInteger(change);
       shape = addShape(shape, (sign > 0 ? "+" : "-") + (next.percent ? "%" : ""), next.shape);
     }
     this.depth--;
+    // 0.1 + 0.2 - 0.3 leaves 5.6e-17 behind: rounding noise. Whole numbers are exact.
+    if (!whole && Math.abs(total) < 1e-15 * largest) total = 0;
     // The percent flag is dropped here, so "200 + (10%)" adds 0.1.
     return { value: total, shape };
   }
@@ -310,10 +333,8 @@ class Parser {
     return true;
   }
 
-  // "10 % 3" is a remainder; "50%" and "50% * 2" are percentages.
   private percentIsModulo(): boolean {
-    const next = this.peek(1);
-    return next.type === "num" || next.type === "id" || this.is("(", 1) || this.is("√", 1);
+    return startsModulo(this.peek(1));
   }
 
   private primary(): Node {
@@ -435,8 +456,11 @@ export function simplify(input: string): string {
 }
 
 /** "10 mod(3)" needs a space once the parenthesis is gone; "3x(4)" does not. */
-const needsSpace = (left: string, right: string) =>
-  /[a-z]$/i.test(left) && /^[\p{L}\p{N}.]/u.test(right) && !(/(?:^|[^a-z])x$/i.test(left) && !/^\p{L}/u.test(right));
+function needsSpace(left: string, right: string): boolean {
+  if (/^(?:mod|of)(?![a-z])/i.test(right)) return /\S$/.test(left);
+  if (/(?:^|[^a-z])x$/i.test(left)) return /^\p{L}/u.test(right);
+  return /[a-z]$/i.test(left) && /^[\p{L}\p{N}.]/u.test(right);
+}
 
 /** Parentheses this calculator could do without, but a person reading the message could not. */
 function helpsReading(before: string, inside: string, after: string): boolean {
@@ -446,14 +470,37 @@ function helpsReading(before: string, inside: string, after: string): boolean {
   if (before.endsWith("√") && !/^[\w.πτ]+$/.test(inside)) return true;
   // (3!)!, since 3!! is usually the double factorial
   if (inside.endsWith("!") && after.startsWith("!")) return true;
+
+  const has = operatorsIn(inside);
+  const followed = after !== "" && !/^[),]/.test(after);
   // (sin 2)*3, since sin 2*3 could be sin(2*3)
-  const isBareCall = (t: Token, i: number, all: Token[]) => {
-    const next = all[i + 1];
-    return t.type === "id" && Object.hasOwn(FUNCTIONS, t.value) && !(next?.type === "op" && next.value === "(");
-  };
-  if (after !== "" && !/^[),]/.test(after) && tokenize(inside).some(isBareCall)) return true;
-  // (6/2)(1+2), since 6/2(1+2) is read both ways
-  return inside.includes("/") && /^(?!(?:mod|of|x)(?![a-z]))[a-zπτ(√]/.test(after);
+  if (has.bareCall && followed) return true;
+  // 5+(10 mod 3), since 5+10 mod 3 could be (5+10) mod 3
+  if (has.modulo && (followed || (before !== "" && !/[(,]$/.test(before)))) return true;
+  // (6/2)(1+2) and 2^(10)pi, since 6/2(1+2) and 2^10pi are read both ways
+  const multiplied = /^(?!(?:mod|of|x)(?![a-z]))[a-zπτ(√]/.test(after);
+  return multiplied && (has.divisionOrPower || /[/^]$|mod$/.test(before));
+}
+
+/** What an expression contains outside of its own parentheses. */
+function operatorsIn(expr: string) {
+  const has = { bareCall: false, modulo: false, divisionOrPower: false };
+  const tokens = tokenize(expr);
+  let depth = 0;
+  tokens.forEach((t, i) => {
+    const next = tokens[i + 1];
+    const opens = next?.type === "op" && next.value === "(";
+    if (t.type === "op" && t.value === ")") depth--;
+    if (depth === 0) {
+      if (t.type === "id") has.bareCall ||= Object.hasOwn(FUNCTIONS, t.value) && !opens;
+      if (t.type === "op") {
+        has.modulo ||= t.value === "mod" || (t.value === "%" && startsModulo(next));
+        has.divisionOrPower ||= "/^√".includes(t.value);
+      }
+    }
+    if (t.type === "op" && t.value === "(") depth++;
+  });
+  return has;
 }
 
 /** True when there is nothing to compute, such as a lone "42". */
@@ -481,9 +528,9 @@ export function formatNumber(n: number): string {
   const abs = Math.abs(rounded);
 
   if (abs >= 1e21 || abs < 1e-9) {
-    const [mantissa, exponent] = rounded.toExponential().split("e") as [string, string];
-    const power = exponent.replace("+", "");
-    return `${mantissa} × 10^${power}`;
+    // From n, since rounding the largest numbers can overflow to infinity.
+    const [mantissa, exponent] = n.toExponential(14).split("e") as [string, string];
+    return `${mantissa.replace(/\.?0+$/, "")} × 10^${exponent.replace("+", "")}`;
   }
 
   let text = String(rounded);
@@ -500,7 +547,7 @@ const toPersian = (text: string) =>
 
 /** The equation to send for a query: a tidy expression, and its result in the digits the person typed. */
 export function solve(query: string): { expr: string; result: string } {
-  const typed = query.trim().replace(/\s*=+$/, "");
+  const typed = query.replace(INVISIBLE, "").trim().replace(/\s*=+$/, "");
   const result = formatNumber(evaluate(typed));
   return { expr: simplify(typed), result: /[۰-۹]/.test(typed) ? toPersian(result) : result };
 }
