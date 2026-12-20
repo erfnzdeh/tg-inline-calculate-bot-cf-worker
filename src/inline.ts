@@ -1,4 +1,4 @@
-import { CalcError, evaluate, formatNumber, isBareNumber } from "./calc.ts";
+import { CalcError, isBareNumber, solve } from "./calc.ts";
 import type { Entry } from "./history.ts";
 
 export type InlineAnswer = {
@@ -22,17 +22,14 @@ const equation = (expr: string, result: string) => `${escapeHtml(expr)} = <b>${e
 
 /** Answer for a non-empty query. Pure, so identical queries can be cached by Telegram. */
 export function calculate(query: string): InlineAnswer {
-  const expr = query.trim().replace(/\s*=+$/, "");
   const cache_time = 86400;
 
-  if (isBareNumber(expr)) return { results: [], cache_time };
-
   try {
-    const value = evaluate(expr);
-    const pretty = formatNumber(value);
+    const { expr, result } = solve(query);
+    if (isBareNumber(expr)) return { results: [], cache_time };
     return {
       cache_time,
-      results: [article("equation", `= ${pretty}`, `Send "${expr} = ${pretty}"`, equation(expr, pretty))],
+      results: [article("equation", `= ${result}`, `Send "${expr} = ${result}"`, equation(expr, result))],
     };
   } catch (error) {
     if (!(error instanceof CalcError)) throw error;

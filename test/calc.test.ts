@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CalcError, evaluate, formatNumber, isBareNumber } from "../src/calc.ts";
+import { CalcError, evaluate, formatNumber, isBareNumber, simplify, solve } from "../src/calc.ts";
 import { calculate, showHistory } from "../src/inline.ts";
 
 const cases: [string, string][] = [
@@ -83,12 +83,135 @@ test("rejects invalid input with CalcError", () => {
   for (const input of bad) assert.throws(() => evaluate(input), CalcError, JSON.stringify(input.slice(0, 20)));
 });
 
+const simplified: [string, string][] = [
+  // Dropped
+  ["((2*2)+4)", "2*2+4"],
+  ["((2*2)+4", "2*2+4"],
+  ["( 2 * 2 ) + 4", "2 * 2 + 4"],
+  ["(((7)))+1", "7+1"],
+  ["2+(3+4)", "2+3+4"],
+  ["2+(3-4)", "2+3-4"],
+  ["2*(3*4)", "2*3*4"],
+  ["2*(3/4)", "2*3/4"],
+  ["(8/4)/2", "8/4/2"],
+  ["5-(2*3)", "5-2*3"],
+  ["-(2*3)", "-2*3"],
+  ["-(2^2)", "-2^2"],
+  ["(-2)+3", "-2+3"],
+  ["2^(3^2)", "2^3^2"],
+  ["2^(10)", "2^10"],
+  ["(5)²", "5²"],
+  ["(5)!", "5!"],
+  ["√(9)", "√9"],
+  ["√((9))", "√9"],
+  ["2(pi)", "2pi"],
+  ["10 mod(3)", "10 mod 3"],
+  ["(pi)mod 2", "pi mod 2"],
+  ["sqrt((1+3))", "sqrt(1+3)"],
+  ["max((1000),(2*3))", "max(1000,2*3)"],
+  ["(200+10%)+5", "200+10%+5"],
+  ["(50%)*8", "50%*8"],
+  ["((۲×۲)+۴)", "۲×۲+۴"],
+  // Closed
+  ["2*(3+4", "2*(3+4)"],
+  ["sqrt(16", "sqrt(16)"],
+  // Needed
+  ["2*(3+4)", "2*(3+4)"],
+  ["2-(3+4)", "2-(3+4)"],
+  ["2-(3-4)", "2-(3-4)"],
+  ["8/(4/2)", "8/(4/2)"],
+  ["8/(4*2)", "8/(4*2)"],
+  ["2*(7 mod 4)", "2*(7 mod 4)"],
+  ["-(10 mod 3)", "-(10 mod 3)"],
+  ["(2^3)^2", "(2^3)^2"],
+  ["(-2)^2", "(-2)^2"],
+  ["(2+3)!", "(2+3)!"],
+  ["(1+2)(3+4)", "(1+2)(3+4)"],
+  ["2(3)", "2(3)"],
+  ["2(e)+3", "2(e)+3"],
+  ["(0)x10", "(0)x10"],
+  ["200+(10%)", "200+(10%)"],
+  ["2+(3+10%)", "2+(3+10%)"],
+  ["(0+2)*1", "(0+2)*1"],
+  ["sqrt(16)", "sqrt(16)"],
+  ["sqrt (16)", "sqrt (16)"],
+  ["max((1,000)+1, 5)", "max((1,000)+1, 5)"],
+  // Same calculation, but the float result would differ
+  ["1+(10^16-10^16)", "1+(10^16-10^16)"],
+  // Easier to read with
+  ["2*(-3)", "2*(-3)"],
+  ["5-(-3)", "5-(-3)"],
+  ["2*((-3))", "2*(-3)"],
+  ["2^(-1)", "2^(-1)"],
+  ["(3!)!", "(3!)!"],
+  ["√(2^3)", "√(2^3)"],
+  ["(6/2)(1+2)", "(6/2)(1+2)"],
+  ["(sin 2)*3", "(sin 2)*3"],
+  ["3*(sin 2)", "3*sin 2"],
+  ["(sin(2))*3", "sin(2)*3"],
+  ["(3)x(4)", "3x4"],
+  ["3x(pi)", "3x pi"],
+  ["(6/2)*(1+2)", "6/2*(1+2)"],
+];
+
+for (const [input, expected] of simplified) {
+  test(`simplify ${input} → ${expected}`, () => {
+    assert.equal(simplify(input), expected);
+    assert.equal(simplify(expected), expected);
+    assert.equal(formatNumber(evaluate(expected)), formatNumber(evaluate(input)));
+  });
+}
+
+test("simplifying never changes a result", () => {
+  // A fixed seed keeps failures reproducible.
+  let seed = 1;
+  const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  const pick = <T>(list: T[]) => list[random(list.length)]!;
+  const build = (depth: number): string => {
+    if (depth === 0) return pick(["2", "3", "7", "1.5", "pi", "10%", "e", "-4", "3!"]);
+    const inner = () => (random(3) ? `(${build(depth - 1)})` : build(depth - 1));
+    return pick([
+      () => inner() + pick(["+", "-", "*", "/", "^", " mod ", "%", ""]) + inner(),
+      () => inner() + pick(["+", "-", "*", "/"]) + inner(),
+      () => pick(["-", "√", "abs", "sqrt "]) + inner(),
+      () => inner() + pick(["!", "%", "°", "²"]),
+    ])();
+  };
+  let checked = 0;
+  for (let i = 0; i < 20_000; i++) {
+    const input = build(1 + random(4));
+    let before: string;
+    try {
+      before = formatNumber(evaluate(input));
+    } catch {
+      continue;
+    }
+    const short = simplify(input);
+    assert.equal(formatNumber(evaluate(short)), before, `${input} → ${short}`);
+    assert.ok(short.length <= input.length + 2, `${input} → ${short}`);
+    checked++;
+  }
+  assert.ok(checked > 5000);
+});
+
+test("Persian digits in, Persian digits out", () => {
+  const equation = (query: string) => Object.values(solve(query)).join(" = ");
+  assert.equal(equation("((۲×۲)+۴) ="), "۲×۲+۴ = ۸");
+  assert.equal(equation("۱۰۰۰×۲٫۵"), "۱۰۰۰×۲٫۵ = ۲٬۵۰۰");
+  assert.equal(equation("۵/۲-۱۰"), "۵/۲-۱۰ = -۷٫۵");
+  assert.equal(equation("۱۰^۲۱"), "۱۰^۲۱ = ۱ × ۱۰^۲۱");
+  assert.equal(equation("1000*2"), "1000*2 = 2,000");
+  // A result can be typed back in.
+  assert.equal(evaluate(solve("۱۰۰۰×۲٫۵").result), 2500);
+});
+
 test("bare numbers are not calculations", () => {
   assert.equal(isBareNumber("42"), true);
   assert.equal(isBareNumber(" ۱۲ "), true);
   assert.equal(isBareNumber("pi"), false);
   assert.equal(isBareNumber("-4"), false);
   assert.deepEqual(calculate("42").results, []);
+  assert.deepEqual(calculate("(42)").results, []);
 });
 
 test("inline answer offers only the full equation", () => {

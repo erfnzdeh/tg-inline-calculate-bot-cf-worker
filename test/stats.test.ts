@@ -116,3 +116,12 @@ By day (UTC)
 `,
   );
 });
+
+test("saves the same tidy equation that was sent", async () => {
+  const { env, post } = setup();
+  const saved: unknown[][] = [];
+  const spy = { bind: (...args: unknown[]) => (saved.push(args), spy) };
+  env.DB = { prepare: () => spy, batch: async () => [] } as unknown as D1Database;
+  await post({ chosen_inline_result: { from, query: "((۲*۲)+۴) =", result_id: "equation" } });
+  assert.deepEqual(saved[0]?.slice(0, 3), [42, "۲*۲+۴", "۸"]);
+});

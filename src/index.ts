@@ -1,4 +1,4 @@
-import { evaluate, formatNumber } from "./calc.ts";
+import { solve } from "./calc.ts";
 import { forget, recent, remember } from "./history.ts";
 import { calculate, escapeHtml, showHistory } from "./inline.ts";
 import { daysOf, messageKind, type Person, queryKind, report, type Track, tracker } from "./stats.ts";
@@ -54,9 +54,9 @@ async function handle(update: Update, env: Env, username: string, track: Track):
     // Only what the user actually sent is stored, never what they merely typed.
     const fromHistory = chosen.result_id.startsWith("history:");
     track(chosen.from, "sent", fromHistory ? "history" : "new");
-    const expr = chosen.query.trim().replace(/\s*=+$/, "");
-    if (expr && !fromHistory) {
-      await remember(env.DB, chosen.from.id, expr, formatNumber(evaluate(expr)));
+    if (chosen.query.trim() && !fromHistory) {
+      const { expr, result } = solve(chosen.query);
+      await remember(env.DB, chosen.from.id, expr, result);
     }
     return ok();
   }

@@ -6,10 +6,27 @@ export class CalcError extends Error {}
 type Token =
   | { type: "num"; value: number }
   | { type: "id"; value: string }
-  | { type: "op"; value: string }
+  | { type: "op"; value: string; call?: boolean }
   | { type: "end" };
 
-type Node = { value: number; percent?: boolean };
+/**
+ * The structure of an expression, ignoring parentheses that change nothing:
+ * two expressions with equal shapes are the same calculation.
+ */
+type Shape = {
+  key: string;
+  neg?: boolean;
+  /** Parts of an unparenthesized sum or product, each starting with its operator. */
+  terms?: string[];
+  factors?: string[];
+  /** Holds "+ 10%" or "mod", so a + (…) or a * (…) around it cannot be opened up. */
+  rigid?: boolean;
+};
+
+type Node = { value: number; percent?: boolean; shape: Shape };
+
+const keyOf = (s: Shape) => (s.neg ? "-" : "") + s.key;
+const atom = (key: string): Shape => ({ key });
 
 const MAX_LENGTH = 256;
 const MAX_DEPTH = 100;
@@ -126,12 +143,11 @@ function tokenize(src: string): Token[] {
       tokens.push({ type: "op", value: "^" });
       i += 2;
     } else if ("+-*/^%!(),√°".includes(c)) {
-      if (c === "(") {
-        const prev = tokens.at(-1);
-        parens.push(prev?.type === "id" && Object.hasOwn(FUNCTIONS, prev.value));
-      }
+      const prev = tokens.at(-1);
+      const call = c === "(" && prev?.type === "id" && Object.hasOwn(FUNCTIONS, prev.value);
+      if (c === "(") parens.push(call);
       if (c === ")") parens.pop();
-      tokens.push({ type: "op", value: c });
+      tokens.push({ type: "op", value: c, call });
       i++;
     } else {
       throw new CalcError(`Unexpected "${c}"`);
@@ -140,6 +156,33 @@ function tokenize(src: string): Token[] {
 
   tokens.push({ type: "end" });
   return tokens;
+}
+
+/** a + (b + c) equals a + b + c; a - (b + c) does not. */
+function addShape(left: Shape, op: string, right: Shape): Shape {
+  const terms = left.terms && !left.neg ? [...left.terms] : [`+${keyOf(left)}`];
+  const rigid = (left.terms && !left.neg && left.rigid) || op.endsWith("%");
+  if (op === "+" && right.terms && !right.neg && !right.rigid) terms.push(...right.terms);
+  else terms.push(op + keyOf(right));
+  return { key: `[${terms.join(" ")}]`, terms, rigid };
+}
+
+/** a * (b / c) equals a * b / c; a / (b * c) does not. Signs of factors are pulled out front. */
+function multiplyShape(left: Shape, op: "*" | "/" | "mod", right: Shape): Shape {
+  if (op === "mod") {
+    // Kept whole: -(10 mod 3) and (-10) mod 3 are different things in mathematics.
+    const factors = [`*${keyOf(left)}`, `mod ${keyOf(right)}`];
+    return { key: `{${factors.join(" ")}}`, factors, rigid: true };
+  }
+  const factors = left.factors ? [...left.factors] : [`*${left.key}`];
+  if (op === "*" && right.factors && !right.rigid) factors.push(...right.factors);
+  else factors.push(op + right.key);
+  return {
+    key: `{${factors.join(" ")}}`,
+    neg: !!left.neg !== !!right.neg,
+    factors,
+    rigid: !!left.factors && left.rigid,
+  };
 }
 
 class Parser {
@@ -172,47 +215,46 @@ class Parser {
     if (!this.take(value)) throw new CalcError(`Expected "${value}"`);
   }
 
-  parse(): number {
+  parse(): Node {
     const out = this.expression();
     if (this.peek().type !== "end") throw new CalcError("Unexpected input");
     return out;
   }
 
-  private expression(): number {
+  private expression(): Node {
     if (++this.depth > MAX_DEPTH) throw new CalcError("Expression is nested too deeply");
-    let total = this.term().value;
+    const first = this.term();
+    let total = first.value;
+    let shape = first.shape;
     for (;;) {
       const sign = this.take("+") ? 1 : this.take("-") ? -1 : 0;
       if (!sign) break;
       const next = this.term();
       // "200 + 10%" means ten percent of 200 on top, as on a pocket calculator.
       total += sign * (next.percent ? total * next.value : next.value);
+      shape = addShape(shape, (sign > 0 ? "+" : "-") + (next.percent ? "%" : ""), next.shape);
     }
     this.depth--;
-    return total;
+    // The percent flag is dropped here, so "200 + (10%)" adds 0.1.
+    return { value: total, shape };
   }
 
   private term(): Node {
     let node = this.factor();
     for (;;) {
-      let value: number;
-      if (this.take("*") || this.take("of")) {
-        value = node.value * this.factor().value;
-      } else if (this.take("/")) {
-        const d = this.factor().value;
-        if (d === 0) throw new CalcError("Division by zero");
-        value = node.value / d;
-      } else if (this.take("mod") || this.take("%")) {
-        // A "%" that reaches this point sits between two operands.
-        const d = this.factor().value;
-        if (d === 0) throw new CalcError("Division by zero");
-        value = node.value % d;
-      } else if (this.startsOperand()) {
-        value = node.value * this.factor().value;
-      } else {
-        return node;
-      }
-      node = { value };
+      let op: "*" | "/" | "mod";
+      if (this.take("*") || this.take("of")) op = "*";
+      else if (this.take("/")) op = "/";
+      // A "%" that reaches this point sits between two operands.
+      else if (this.take("mod") || this.take("%")) op = "mod";
+      else if (this.startsOperand()) op = "*";
+      else return node;
+
+      const next = this.factor();
+      if (op !== "*" && next.value === 0) throw new CalcError("Division by zero");
+      const value =
+        op === "*" ? node.value * next.value : op === "/" ? node.value / next.value : node.value % next.value;
+      node = { value, shape: multiplyShape(node.shape, op, next.shape) };
     }
   }
 
@@ -226,7 +268,7 @@ class Parser {
       if (++this.depth > MAX_DEPTH) throw new CalcError("Expression is nested too deeply");
       const inner = this.factor();
       this.depth--;
-      return { value: -inner.value, percent: inner.percent };
+      return { value: -inner.value, percent: inner.percent, shape: { ...inner.shape, neg: !inner.shape.neg } };
     }
     if (this.take("+")) return this.factor();
     return this.power();
@@ -236,21 +278,25 @@ class Parser {
     const base = this.postfix();
     if (!this.take("^")) return base;
     if (++this.depth > MAX_DEPTH) throw new CalcError("Expression is nested too deeply");
-    const exponent = this.factor().value;
+    const exponent = this.factor();
     this.depth--;
-    return { value: base.value ** exponent };
+    return {
+      value: base.value ** exponent.value,
+      shape: atom(`pow(${keyOf(base.shape)};${keyOf(exponent.shape)})`),
+    };
   }
 
   private postfix(): Node {
-    let node: Node = { value: this.primary() };
+    let node = this.primary();
     for (;;) {
+      const key = keyOf(node.shape);
       if (this.take("!")) {
-        node = { value: factorial(node.value) };
+        node = { value: factorial(node.value), shape: atom(`fact(${key})`) };
       } else if (this.take("°") || this.takeWord("deg")) {
-        node = { value: (node.value * Math.PI) / 180 };
+        node = { value: (node.value * Math.PI) / 180, shape: atom(`deg(${key})`) };
       } else if (this.is("%") && !this.percentIsModulo()) {
         this.pos++;
-        node = { value: node.value / 100, percent: true };
+        node = { value: node.value / 100, percent: true, shape: atom(`percent(${key})`) };
       } else {
         return node;
       }
@@ -270,55 +316,144 @@ class Parser {
     return next.type === "num" || next.type === "id" || this.is("(", 1) || this.is("√", 1);
   }
 
-  private primary(): number {
+  private primary(): Node {
     const token = this.peek();
     if (token.type === "num") {
       this.pos++;
-      return token.value;
+      return { value: token.value, shape: atom(String(token.value)) };
     }
     if (this.take("(")) {
-      const value = this.expression();
+      const inner = this.expression();
       this.expect(")");
-      return value;
+      return inner;
     }
     if (this.take("√")) {
       if (++this.depth > MAX_DEPTH) throw new CalcError("Expression is nested too deeply");
-      const value = Math.sqrt(this.factor().value);
+      const inner = this.factor();
       this.depth--;
-      return value;
+      return { value: Math.sqrt(inner.value), shape: atom(`sqrt(${keyOf(inner.shape)})`) };
     }
     if (token.type === "id") {
       this.pos++;
-      if (Object.hasOwn(CONSTANTS, token.value)) return CONSTANTS[token.value]!;
+      if (Object.hasOwn(CONSTANTS, token.value)) {
+        return { value: CONSTANTS[token.value]!, shape: atom(token.value) };
+      }
       if (Object.hasOwn(FUNCTIONS, token.value)) return this.call(token.value);
       throw new CalcError(`Unknown name "${token.value}"`);
     }
     throw new CalcError("Incomplete expression");
   }
 
-  private call(name: string): number {
+  private call(name: string): Node {
     const { min, max, fn } = FUNCTIONS[name]!;
+    const apply = (args: Node[]): Node => ({
+      value: fn(args.map((a) => a.value)),
+      shape: atom(`${name}(${args.map((a) => keyOf(a.shape)).join(";")})`),
+    });
     // "sqrt 16" works without parentheses.
     if (!this.take("(")) {
       if (min > 1) throw new CalcError(`${name} needs parentheses`);
       if (++this.depth > MAX_DEPTH) throw new CalcError("Expression is nested too deeply");
-      const value = fn([this.factor().value]);
+      const arg = this.factor();
       this.depth--;
-      return value;
+      return apply([arg]);
     }
     const args = [this.expression()];
     while (this.take(",")) args.push(this.expression());
     this.expect(")");
     if (args.length < min || args.length > max) throw new CalcError(`Wrong number of arguments for ${name}`);
-    return fn(args);
+    return apply(args);
   }
 }
 
+const parse = (input: string) => new Parser(tokenize(normalize(input))).parse();
+
 export function evaluate(input: string): number {
   if (input.length > MAX_LENGTH) throw new CalcError("Expression is too long");
-  const result = new Parser(tokenize(normalize(input))).parse();
-  if (Number.isNaN(result)) throw new CalcError("Not a real number");
-  return result;
+  const { value } = parse(input);
+  if (Number.isNaN(value)) throw new CalcError("Not a real number");
+  return value;
+}
+
+/**
+ * Drops the parentheses that the order of operations makes unnecessary, and
+ * closes the ones left open: "((2*2)+4" becomes "2*2+4". Everything else stays
+ * as typed. The input must be a valid expression.
+ *
+ * A pair is dropped only when the shorter text parses to the same calculation
+ * with the same result, so this can never change what an expression means.
+ */
+export function simplify(input: string): string {
+  let text = input.trim();
+  const opens: number[] = [];
+  const pairs: { open: number; close: number; call: boolean }[] = [];
+  const calls = tokenize(normalize(text)).flatMap((t) => (t.type === "op" && t.value === "(" ? [!!t.call] : []));
+  const callAt = new Map<number, boolean>();
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "(") {
+      callAt.set(i, calls[callAt.size]!);
+      opens.push(i);
+    } else if (text[i] === ")") {
+      const open = opens.pop()!;
+      pairs.push({ open, close: i, call: callAt.get(open)! });
+    }
+  }
+  while (opens.length) {
+    const open = opens.pop()!;
+    pairs.push({ open, close: text.length, call: callAt.get(open)! });
+    text += ")";
+  }
+  if (!pairs.some((p) => !p.call)) return text;
+
+  const original = parse(text);
+  const key = keyOf(original.shape);
+  const result = formatNumber(original.value);
+
+  // Innermost pairs come first. Dropped characters become "" so positions stay valid.
+  const chars = text.split("");
+  for (const { open, close, call } of pairs) {
+    if (call) continue;
+    const before = chars.slice(0, open).join("").trimEnd();
+    const inside = chars.slice(open + 1, close).join("").trim();
+    const after = chars.slice(close + 1).join("").trimStart();
+    if (helpsReading(normalize(before), normalize(inside), normalize(after))) continue;
+
+    const trial = [...chars];
+    trial[open] = trial[close] = "";
+    for (let i = open + 1; /^\s?$/.test(trial[i]!); i++) trial[i] = "";
+    for (let i = close - 1; /^\s?$/.test(trial[i]!); i--) trial[i] = "";
+    if (needsSpace(trial.slice(0, open).join(""), inside)) trial[open] = " ";
+    if (needsSpace(inside, trial.slice(close + 1).join(""))) trial[close] = " ";
+    try {
+      const { value, shape } = parse(trial.join(""));
+      if (keyOf(shape) === key && formatNumber(value) === result) chars.splice(0, chars.length, ...trial);
+    } catch (error) {
+      if (!(error instanceof CalcError)) throw error;
+    }
+  }
+  return chars.join("").trim();
+}
+
+/** "10 mod(3)" needs a space once the parenthesis is gone; "3x(4)" does not. */
+const needsSpace = (left: string, right: string) =>
+  /[a-z]$/i.test(left) && /^[\p{L}\p{N}.]/u.test(right) && !(/(?:^|[^a-z])x$/i.test(left) && !/^\p{L}/u.test(right));
+
+/** Parentheses this calculator could do without, but a person reading the message could not. */
+function helpsReading(before: string, inside: string, after: string): boolean {
+  // 2*(-3), never 2*-3
+  if (/^[+-]/.test(inside) && before !== "" && !/[(,]$/.test(before)) return true;
+  // √(2^3), since √2^3 reads as (√2)^3
+  if (before.endsWith("√") && !/^[\w.πτ]+$/.test(inside)) return true;
+  // (3!)!, since 3!! is usually the double factorial
+  if (inside.endsWith("!") && after.startsWith("!")) return true;
+  // (sin 2)*3, since sin 2*3 could be sin(2*3)
+  const isBareCall = (t: Token, i: number, all: Token[]) => {
+    const next = all[i + 1];
+    return t.type === "id" && Object.hasOwn(FUNCTIONS, t.value) && !(next?.type === "op" && next.value === "(");
+  };
+  if (after !== "" && !/^[),]/.test(after) && tokenize(inside).some(isBareCall)) return true;
+  // (6/2)(1+2), since 6/2(1+2) is read both ways
+  return inside.includes("/") && /^(?!(?:mod|of|x)(?![a-z]))[a-zπτ(√]/.test(after);
 }
 
 /** True when there is nothing to compute, such as a lone "42". */
@@ -357,4 +492,15 @@ export function formatNumber(n: number): string {
 
   const [whole, fraction] = text.replace("-", "").split(".") as [string, string?];
   return `${rounded < 0 ? "-" : ""}${group(whole)}${fraction ? `.${fraction}` : ""}`;
+}
+
+/** Writes a formatted number in Persian: digits, decimal separator and thousands separator. */
+const toPersian = (text: string) =>
+  text.replace(/[\d.,]/g, (c) => (c === "." ? "٫" : c === "," ? "٬" : String.fromCharCode(0x06f0 + Number(c))));
+
+/** The equation to send for a query: a tidy expression, and its result in the digits the person typed. */
+export function solve(query: string): { expr: string; result: string } {
+  const typed = query.trim().replace(/\s*=+$/, "");
+  const result = formatNumber(evaluate(typed));
+  return { expr: simplify(typed), result: /[۰-۹]/.test(typed) ? toPersian(result) : result };
 }

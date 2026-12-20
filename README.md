@@ -5,6 +5,8 @@
 ## What it does
 
 - Tapping the result sends the whole equation, such as `2*(3+4) = 14`.
+- Parentheses that the order of operations makes unnecessary are dropped: `((2*2)+4)` is sent as `2*2+4 = 8`.
+- If you type Persian digits, the result uses them too: `۱۰۰۰×۲٫۵ = ۲٬۵۰۰`.
 - An empty query lists your last 10 sent calculations. `/clear` in the bot chat deletes them.
 - Operators `+ - * / ^ ! % mod`, brackets, implicit multiplication (`2pi`), `15% of 80`, `200 + 10%`, degrees (`sin(30°)`), Persian and Arabic digits.
 - Functions `sqrt cbrt abs ln log log2 exp sin cos tan cot asin acos atan sinh cosh tanh floor ceil round min max`, constants `pi e tau`.
